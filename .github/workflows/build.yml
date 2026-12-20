@@ -15,10 +15,13 @@ on:
         description: "bmcd release tag, like v2.3.7 (empty keeps the pinned one)"
         required: false
         type: string
+  # Each commit builds once: PRs through the pull_request check, then
+  # master, tags and manual runs, which also sign the build provenance.
+  # (Building every branch push too ran each PR's build twice.)
   pull_request:
     branches: ["master"]
   push:
-    branches: ["*"]
+    branches: ["master"]
     tags: ["*"]
 
 permissions:
