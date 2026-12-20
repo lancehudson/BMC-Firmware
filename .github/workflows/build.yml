@@ -12,7 +12,7 @@ on:
         type: choice
         options: ["off", "error", "warn", "info", "debug", "trace"]
       bmcd_version:
-        description: "BMC daemon version, like 2.3.7 (empty keeps the pinned one)"
+        description: "bmcd release tag, like v2.3.7 (empty keeps the pinned one)"
         required: false
         type: string
   pull_request:
@@ -59,9 +59,11 @@ jobs:
         env:
           BMCD_VERSION: ${{ inputs.bmcd_version }}
         run: |
-          # Only a plain version number goes into the build.
-          [[ "$BMCD_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "bad bmcd_version" >&2; exit 1; }
-          sed -i "s#^BMCD_VERSION.*#BMCD_VERSION=${BMCD_VERSION}#" tp2bmc/package/bmcd/bmcd.mk
+          # Only a plain version number goes into the build. bmcd's tags are
+          # v-prefixed (v2.3.7), so accept 2.3.7 or v2.3.7 and write the tag.
+          [[ "$BMCD_VERSION" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "bad bmcd_version" >&2; exit 1; }
+          tag="v${BMCD_VERSION#v}"
+          sed -i "s#^BMCD_VERSION.*#BMCD_VERSION = ${tag}#" tp2bmc/package/bmcd/bmcd.mk
           grep '^BMCD_VERSION' tp2bmc/package/bmcd/bmcd.mk
 
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
