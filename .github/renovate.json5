@@ -1,0 +1,100 @@
+// Renovate for lancehudson/BMC-Firmware, our fork of turing-machines/BMC-Firmware.
+//
+// This file is fork-only. It lives on our master, beside our hardened CI,
+// and never goes upstream: a PR to upstream starts from upstream's master
+// (git fetch upstream && git switch -c my-fix upstream/master), so nothing
+// that is only on our master rides along. Renovate works on our master only.
+//
+// Bumps here make our master differ from upstream's. That's expected: our
+// master is upstream plus our pins. When we sync from upstream, take theirs
+// where they moved a pin further than we did.
+{
+  $schema: "https://docs.renovatebot.com/renovate-schema.json",
+  extends: [
+    "config:recommended",
+    ":dependencyDashboard",
+    ":timezone(America/New_York)",
+    "docker:pinDigests",
+    "helpers:pinGitHubActionDigests",
+  ],
+  baseBranchPatterns: ["master"],
+  automerge: false,
+
+  // Wait a few days after a release, so a bad or hijacked one can be pulled.
+  minimumReleaseAge: "3 days",
+  internalChecksFilter: "strict",
+
+  // Every PR starts a firmware build of over an hour, so keep them few.
+  schedule: ["before 6am"],
+  prConcurrentLimit: 3,
+  prHourlyLimit: 1,
+
+  vulnerabilityAlerts: {
+    labels: ["security"],
+    minimumReleaseAge: null,
+    schedule: ["at any time"],
+  },
+
+  // Only what we pin: the workflow's actions, the build image, and the
+  // versions in the files below. Nothing else in the tree.
+  enabledManagers: ["github-actions", "dockerfile", "custom.regex"],
+
+  customManagers: [
+    {
+      customType: "regex",
+      description: "bmcd, the BMC daemon (Buildroot package)",
+      managerFilePatterns: ["/^tp2bmc/package/bmcd/bmcd\\.mk$/"],
+      matchStrings: ["BMCD_VERSION\\s*=\\s*(?<currentValue>v\\d+\\.\\d+\\.\\d+)"],
+      datasourceTemplate: "github-tags",
+      depNameTemplate: "turing-machines/bmcd",
+    },
+    {
+      customType: "regex",
+      description: "Buildroot itself",
+      managerFilePatterns: ["/^scripts/configure\\.sh$/"],
+      matchStrings: ["BUILDROOT_VER=\"(?<currentValue>\\d{4}\\.\\d{2}(\\.\\d+)?)\""],
+      datasourceTemplate: "github-tags",
+      depNameTemplate: "buildroot/buildroot",
+      versioningTemplate: "regex:^(?<major>\\d{4})\\.(?<minor>\\d{2})(\\.(?<patch>\\d+))?$",
+    },
+    {
+      customType: "regex",
+      description: "The BMC's Linux kernel (PR 258 and later pin it in the defconfig)",
+      managerFilePatterns: ["/^tp2bmc/configs/tp2bmc_defconfig$/"],
+      matchStrings: ["BR2_LINUX_KERNEL_CUSTOM_VERSION_VALUE=\"(?<currentValue>\\d+\\.\\d+\\.\\d+)\""],
+      datasourceTemplate: "github-tags",
+      depNameTemplate: "gregkh/linux",
+      extractVersionTemplate: "^v(?<version>\\d+\\.\\d+\\.\\d+)$",
+    },
+  ],
+
+  packageRules: [
+    {
+      description: "GitHub Actions go together in one PR",
+      matchManagers: ["github-actions"],
+      groupName: "GitHub Actions",
+    },
+    {
+      description: "The build image's digest, once a week",
+      matchManagers: ["dockerfile"],
+      schedule: ["before 6am on monday"],
+    },
+    {
+      description: "A new Buildroot release means testing on a BMC: wait for Lance's tick on the dashboard",
+      matchDepNames: ["buildroot/buildroot"],
+      dependencyDashboardApproval: true,
+    },
+    {
+      description: "Stay on the kernel's current LTS line; patches once a month, other lines on the dashboard",
+      matchDepNames: ["gregkh/linux"],
+      allowedVersions: "/^6\\.18\\./",
+      schedule: ["before 6am on the first day of the month"],
+    },
+    {
+      description: "Major updates wait for Lance's tick on the dashboard (not Actions, which are reviewed anyway)",
+      matchUpdateTypes: ["major"],
+      matchManagers: ["dockerfile", "custom.regex"],
+      dependencyDashboardApproval: true,
+    },
+  ],
+}
