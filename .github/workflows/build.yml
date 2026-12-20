@@ -1,4 +1,7 @@
 name: CI
+# Builds the Turing Pi 2 BMC firmware. Hardened for lancehudson/BMC-Firmware:
+# actions pinned by commit, read-only token, no untrusted input in scripts,
+# checksums and a signed build-provenance attestation for every artifact.
 on:
   workflow_dispatch:
     inputs:
@@ -7,80 +10,97 @@ on:
         required: true
         default: "info"
         type: choice
-        options:
-          - off
-          - error
-          - warn
-          - info
-          - debug
-          - trace
+        options: ["off", "error", "warn", "info", "debug", "trace"]
       bmcd_version:
-        description: "BMC daemon version"
+        description: "bmcd release tag, like v2.3.7 (empty keeps the pinned one)"
         required: false
         type: string
-
   pull_request:
     branches: ["master"]
   push:
-    branches:
-      - "*"
-    tags:
-      - "*"
+    branches: ["*"]
+    tags: ["*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   build:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    permissions:
+      contents: read
+      actions: write # the Docker layer cache
+      id-token: write # signs the provenance attestation
+      attestations: write
     env:
-      RUST_LOG: ${{ inputs.logLevel }}
-
+      RUST_LOG: ${{ inputs.logLevel || 'info' }}
     steps:
-      - name: Maximize build space
-        uses: AdityaGarg8/remove-unwanted-software@v4.1
-        with:
-          remove-android: "true"
-
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: "0"
-          fetch-tags: "true"
-
-      - name: get version
+      - name: Free disk space
         run: |
-          echo "BUILD_VERSION=$(git describe --tags --always)" >> $GITHUB_ENV
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h /
 
-      - name: conditional bmcd version injection
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+          persist-credentials: false
+
+      - name: Get the version
+        run: echo "BUILD_VERSION=$(git describe --tags --always)" >> "$GITHUB_ENV"
+
+      - name: Set the bmcd version
         if: inputs.bmcd_version != ''
+        env:
+          BMCD_VERSION: ${{ inputs.bmcd_version }}
         run: |
-          sed -ir 's#^BMCD_VERSION.*#BMCD_VERSION=${{ inputs.bmcd_version }}#g' ${{ github.workspace }}/tp2bmc/package/bmcd/bmcd.mk
+          # Only a plain version number goes into the build. bmcd's tags are
+          # v-prefixed (v2.3.7), so accept 2.3.7 or v2.3.7 and write the tag.
+          [[ "$BMCD_VERSION" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "bad bmcd_version" >&2; exit 1; }
+          tag="v${BMCD_VERSION#v}"
+          sed -i "s#^BMCD_VERSION.*#BMCD_VERSION = ${tag}#" tp2bmc/package/bmcd/bmcd.mk
+          grep '^BMCD_VERSION' tp2bmc/package/bmcd/bmcd.mk
 
-      - uses: docker/setup-buildx-action@v3
-      - uses: docker/build-push-action@v6
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           tags: buildroot_local:latest
           load: true
+          push: false
           cache-from: type=gha
           cache-to: type=gha,mode=max
-          push: false
         env:
           DOCKER_BUILD_SUMMARY: false
 
-      - name: build firmware
-        uses: addnab/docker-run-action@v3
-        with:
-          image: buildroot_local:latest
-          options: -v ${{ github.workspace }}:/work
-          run: |
-            /work/scripts/configure.sh
-            /work/scripts/build.sh --release ${{ env.BUILD_VERSION }}
-
-      - name: stamp images
+      - name: Build the firmware
         run: |
+          docker run --rm -v "${GITHUB_WORKSPACE}:/work" -e RUST_LOG buildroot_local:latest \
+            bash -c '/work/scripts/configure.sh && /work/scripts/build.sh --release "$0"' "$BUILD_VERSION"
+          sudo chown -R "$(id -u):$(id -g)" dist
           mv dist artifacts
 
-      - name: archive artifacts
-        uses: actions/upload-artifact@v4
+      - name: Checksums
+        working-directory: artifacts
+        run: |
+          find . -maxdepth 1 -type f ! -name SHA256SUMS -printf '%f\n' | sort | xargs sha256sum > SHA256SUMS
+          cat SHA256SUMS
+
+      - name: Sign the build provenance
+        # Not for pull requests: their token can't write attestations.
+        if: github.event_name != 'pull_request'
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-checksums: artifacts/SHA256SUMS
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           if-no-files-found: error
           name: tp2-${{ env.BUILD_VERSION }}
           path: artifacts/*
+          retention-days: 90
